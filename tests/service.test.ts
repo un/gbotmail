@@ -131,7 +131,9 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
   assert.deepEqual(await (await request("bots", undefined, other)).json(), []);
   assert.equal((await request("bots/" + bot.id + "/key", { action: "rotate" }, other)).status, 404);
   const list = await request("mcp", { jsonrpc: "2.0", method: "tools/list", id: 1 }, mcpHeaders(bot.token));
-  assert.ok((await list.json()).result.tools.length >= 12);
+  const tools = (await list.json()).result.tools;
+  assert.ok(tools.length >= 12);
+  assert.ok(!tools.some((t: { name: string }) => t.name === "request_inbox_setup"));
   assert.match(await tool(bot.token, "list_threads"), /Register/);
   for (const webhook_url of [
     undefined,
@@ -387,11 +389,22 @@ test("OAuth approval, PKCE, per-bot isolation, rotation and revocation", async (
     await tool(a.access_token, "register_inbox", { ...registration, bot_uuid: idB }, pathA),
     /does not match/,
   );
+  const setupArgs = { bot_name: registration.bot_name, username: "one", webhook_url: hook };
+  for (const extra of [{ bot_uuid: idB }, keyBody]) {
+    assert.match(
+      await tool(a.access_token, "request_inbox_setup", { ...setupArgs, ...extra }, pathA),
+      /invalid/i,
+    );
+  }
+  assert.equal(JSON.parse(await tool(a.access_token, "get_inbox", {}, pathA)).status, "unregistered");
   for (const [id, path, token, username] of [
     [idA, pathA, a.access_token, "one"],
     [idB, pathB, b.access_token, "two"],
   ]) {
-    const result = await tool(token, "register_inbox", { ...registration, bot_uuid: id, username }, path);
+    const result =
+      id === idA
+        ? await tool(token, "request_inbox_setup", setupArgs, path)
+        : await tool(token, "register_inbox", { ...registration, bot_uuid: id, username }, path);
     const pending = JSON.parse(result);
     assert.equal(pending.requested_address, username + "@gbot.email");
     const pathToSetup = "bots" + new URL(pending.setup_url).pathname;

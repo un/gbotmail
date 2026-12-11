@@ -94,6 +94,12 @@ export async function inboxStatus(bot: Bot, botUuid?: string) {
           ? "provisioning"
           : "unregistered",
     ...(setup ? instructions(setup.identifier) : {}),
+    ...(!setup && !bot.username && botUuid
+      ? {
+          instructions:
+            "Call request_inbox_setup with only bot_name, username and webhook_url. Send the setup_url to your owner. Never ask for a key.",
+        }
+      : {}),
   };
 }
 

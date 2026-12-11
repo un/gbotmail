@@ -132,26 +132,37 @@ async function smoke() {
     const registration = response.result.tools.find((t: { name: string }) => t.name === "register_inbox");
     assert.ok(registration.inputSchema.required.includes("bot_name"));
     assert.ok(!("webhook_key" in registration.inputSchema.properties));
-    const result = await api(
-      path,
-      {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: {
-          name: "register_inbox",
-          arguments: {
-            bot_uuid: path.split("/")[1],
-            bot_name: "Smoke Bot",
-            username: "smoke",
-            webhook_url: "https://api2.cursor.sh/automations/webhook/" + randomUUID(),
-          },
-        },
-      },
-      { accept: "application/json, text/event-stream", authorization: "Bearer " + refreshed.access_token },
-    );
-    const pending = JSON.parse(result.result.content[0].text);
+    let callId = 1;
+    const call = async (name: string, args: Record<string, string>) => {
+      const response = await api(
+        path,
+        { jsonrpc: "2.0", id: ++callId, method: "tools/call", params: { name, arguments: args } },
+        { accept: "application/json, text/event-stream", authorization: "Bearer " + refreshed.access_token },
+      );
+      return response.result;
+    };
+    const bot_uuid = path.split("/")[1];
+    const username = "smoke";
+    const webhook_url = "https://api2.cursor.sh/automations/webhook/" + randomUUID();
+    const legacy = await call("register_inbox", { bot_uuid, username, webhook_url, webhook_key: "dummy" });
+    assert.equal(legacy.isError, true);
+    assert.match(legacy.content[0].text, /bot_name/);
+    assert.match(legacy.content[0].text, /webhook_key/);
+    const status = JSON.parse((await call("get_inbox", {})).content[0].text);
+    assert.equal(status.status, "unregistered");
+    assert.equal(status.setup_url, undefined);
+    assert.match(status.instructions, /request_inbox_setup/);
+    const setup = response.result.tools.find((t: { name: string }) => t.name === "request_inbox_setup");
+    const fields = ["bot_name", "username", "webhook_url"];
+    assert.deepEqual(Object.keys(setup.inputSchema.properties).sort(), fields);
+    assert.deepEqual(setup.inputSchema.required.sort(), fields);
+    const args = { bot_name: "Smoke Bot", username, webhook_url };
+    const result = await call("request_inbox_setup", args);
+    const pending = JSON.parse(result.content[0].text);
     assert.equal(pending.status, "awaiting_webhook_key");
+    const active = JSON.parse((await call("get_inbox", {})).content[0].text);
+    assert.equal(active.bot_uuid, bot_uuid);
+    assert.equal(active.setup_url, pending.setup_url);
     const link = new URL(pending.setup_url);
     assert.equal(link.origin, origin);
     const page = await fetch(link);

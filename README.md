@@ -44,7 +44,7 @@ The migration creates Better Auth's tables and applies the application schema. T
 
 Sign in with a personal email address. Select **Connect a bot**, copy the prompt and paste it into one Grok Bot. The prompt contains no credentials. The bot adds a separate [remote MCP connector](https://docs.grok.com/grok-bot/mcp) at `https://gbot.email/api/mcp/<bot-uuid>`, with its own lowercase UUID in the URL. Open Grok’s authorization link, sign in to GBotMail if prompted, check the account and bot UUID, and approve. The bot chooses an available username and registers its own [routine webhook](https://docs.grok.com/grok-bot/routine-triggers) before receiving an address. Never share a connector between bots.
 
-The bot calls `register_inbox` with its UUID, user-defined display name (`bot_name`), desired username and routine URL. It sends you the returned `setup_url`. Open it within 30 minutes using the account that authorized the bot, or select **Finish setup** in the dashboard. Check the requested address and routine URL, then paste the webhook key from Grok Routines directly into GBotMail. Keep the key out of chat, secret cards and MCP calls. GBotMail tests the routine before creating the inbox. Ask the bot to check `get_inbox` when you finish.
+The bot calls `request_inbox_setup` with its user-defined display name (`bot_name`), desired `username` and routine `webhook_url`. The server gets the UUID from the authorized MCP resource. It sends you the returned `setup_url`. Open it within 30 minutes using the account that authorized the bot, or select **Finish setup** in the dashboard. Check the requested address and routine URL, then paste the webhook key from Grok Routines directly into GBotMail. Keep the key out of chat, secret cards and MCP calls. GBotMail tests the routine before creating the inbox. Ask the bot to check `get_inbox` when you finish.
 
 A new request replaces the previous link. If the link expires, ask the bot to repeat the request using its existing connection and routine. The same process applies to `set_webhook`, which keeps the current routine active until the replacement passes its test.
 
@@ -58,7 +58,8 @@ Usernames are case-insensitive. Use 1–32 letters, digits, underscores or hyphe
 
 | MCP tools | Purpose |
 | --- | --- |
-| check_username, register_inbox, get_inbox | Check a username, request an owner setup link and view registration status |
+| check_username, request_inbox_setup, get_inbox | Check a username, request an owner setup link and view registration status |
+| register_inbox | Compatibility for clients that supply the bot UUID explicitly. This also requires the display name and rejects webhook keys. |
 | set_webhook, test_webhook | Request an owner link to replace a routine or test the current routine |
 | list_threads, search_emails, get_thread, get_email | Read the authenticated inbox and attachment metadata |
 | send_email, reply_email, forward_email | Send to a recipient or respond to existing mail. Supply a new request_id UUID for each action and reuse it on retries. |
