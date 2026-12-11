@@ -8,6 +8,13 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import {
+  discoverOAuthServerInfo,
+  registerClient,
+  startAuthorization,
+  exchangeAuthorization,
+  refreshAuthorization,
+} from "@modelcontextprotocol/sdk/client/auth.js";
 import { migrate } from "./migrate";
 import { db } from "../server/config";
 
@@ -68,11 +75,59 @@ async function smoke() {
     assert.match(otp, /^\d{6}$/);
     await api("auth/sign-in/email-otp", { email, otp });
     assert.equal((await api("session")).email, email);
-    const bot = await api("bots", { name: "Smoke" });
+    const path = "mcp/" + randomUUID();
+    const resource = origin + "/api/" + path;
+    const challenge = await fetch(resource, { method: "POST" });
+    assert.equal(challenge.status, 401);
+    const metadataUrl = origin + "/.well-known/oauth-protected-resource/api/" + path;
+    assert.ok(challenge.headers.get("www-authenticate")?.includes(metadataUrl));
+    const {
+      authorizationServerUrl,
+      authorizationServerMetadata: metadata,
+      resourceMetadata,
+    } = await discoverOAuthServerInfo(resource, { resourceMetadataUrl: new URL(metadataUrl) });
+    assert.equal(resourceMetadata?.resource, resource);
+    assert.equal(metadata?.issuer, origin);
+    const redirectUri = "https://www.cursor.com/agents/mcp/oauth/callback";
+    const clientInformation = await registerClient(authorizationServerUrl, {
+      metadata,
+      clientMetadata: {
+        client_name: "Grok Bot",
+        redirect_uris: [redirectUri, "http://localhost:8787/callback"],
+        token_endpoint_auth_method: "none",
+      },
+    });
+    const options = { metadata, clientInformation, resource };
+    const { authorizationUrl, codeVerifier } = await startAuthorization(authorizationServerUrl, {
+      ...options,
+      redirectUrl: redirectUri,
+      state: "smoke",
+      scope: "mcp",
+    });
+    const consentPage = await fetch(authorizationUrl, { headers: { cookie } });
+    assert.equal(consentPage.status, 200);
+    assert.doesNotMatch(await consentPage.text(), /invalid\. Start a new connection/);
+    const approval = await api("oauth/consent", {
+      email,
+      allow: true,
+      request: Object.fromEntries(authorizationUrl.searchParams),
+    });
+    const callback = new URL(approval.redirect);
+    assert.equal(callback.searchParams.get("state"), "smoke");
+    const tokens = await exchangeAuthorization(authorizationServerUrl, {
+      ...options,
+      codeVerifier,
+      redirectUri,
+      authorizationCode: callback.searchParams.get("code")!,
+    });
+    const refreshed = await refreshAuthorization(authorizationServerUrl, {
+      ...options,
+      refreshToken: tokens.refresh_token!,
+    });
     const response = await api(
-      "mcp",
+      path,
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
-      { accept: "application/json, text/event-stream", authorization: "Bearer " + bot.token },
+      { accept: "application/json, text/event-stream", authorization: "Bearer " + refreshed.access_token },
     );
     assert.ok(response.result.tools.some((t: { name: string }) => t.name === "register_inbox"));
     await api("auth/sign-out", {});

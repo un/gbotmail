@@ -2,9 +2,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { address, available, countSend, register, registration, username, type Bot } from "./bots";
+import { address, available, countSend, register, registration, username } from "./bots";
 import { db, mail, resend } from "./config";
-import { hash, hookSchema, seal } from "./security";
+import { authenticatedBot, resource } from "./oauth";
+import { hookSchema, seal } from "./security";
 import { notify } from "./webhook";
 
 export const folder = z.enum(["inbox", "sent", "archive", "spam", "trash"]);
@@ -13,12 +14,19 @@ const message = { thread_id: z.uuid(), email_id: z.uuid() };
 const text = z.string().trim().min(1).max(100_000);
 const request_id = z.uuid().describe("New UUID for this send. Reuse it on retries only.");
 
-export async function mcp(request: Request) {
-  const token = request.headers.get("authorization")?.match(/^Bearer (gbm_[\w-]{43})$/i)?.[1];
-  const bot =
-    token && (await db().query<Bot>("SELECT * FROM bots WHERE token_hash=$1", [hash(token)])).rows[0];
-  if (!bot)
-    return new Response("Invalid bot credential", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+export async function mcp(request: Request, requestedId?: string) {
+  const botUuid = requestedId ? z.uuid().toLowerCase().parse(requestedId) : undefined;
+  const bot = await authenticatedBot(request, botUuid);
+  if (!bot) {
+    const url = new URL(resource(botUuid));
+    return new Response("Authorize your bot to connect to GBotMail.", {
+      status: 401,
+      headers: {
+        "WWW-Authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource${url.pathname}", scope="mcp"`,
+      },
+    });
+  }
+  if (request.method === "GET") return new Response(null, { status: 405, headers: { Allow: "POST" } });
 
   const server = new McpServer(
     { name: "gbotmail", version: "1.0.0" },
@@ -44,7 +52,7 @@ export async function mcp(request: Request) {
     shape: T,
     run: (input: z.output<z.ZodObject<T>>) => Promise<unknown>,
   ) {
-    const schema = z.object(shape);
+    const schema = z.strictObject(shape);
     server.registerTool(name, { description, inputSchema: schema as z.ZodObject }, async (input) => {
       try {
         const value = await run(schema.parse(input));
@@ -66,10 +74,14 @@ export async function mcp(request: Request) {
     "register_inbox",
     "Send a test event and claim one address using your Grok Bot UUID and your routine's URL and raw bearer key. If USERNAME_UNAVAILABLE, ask the owner for a different username.",
     registration.shape,
-    async (args) => register(bot, args),
+    async (args) => {
+      if (botUuid && args.bot_uuid.toLowerCase() !== botUuid)
+        throw new HTTPException(403, { message: "Bot UUID does not match the authorized connection." });
+      return register(bot, args);
+    },
   );
   tool("get_inbox", "Get your registration status and address.", {}, async () => ({
-    bot_uuid: bot.bot_uuid,
+    bot_uuid: bot.bot_uuid ?? botUuid ?? null,
     address: bot.inbox_id ? address(bot.username!) : null,
     status: bot.inbox_id ? "registered" : bot.username ? "provisioning" : "unregistered",
   }));

@@ -7,6 +7,7 @@ import { addBot } from "./bots";
 import { db, mail, origin, resend } from "./config";
 import { folder, mcp } from "./mcp";
 import { hash, newToken } from "./security";
+import { oauth } from "./oauth";
 import { receive } from "./webhook";
 
 export const app = new Hono<{ Variables: { owner: string } }>().basePath("/api");
@@ -28,8 +29,8 @@ app.post("/webhooks/resend", async (c) => {
   await receive(c.req.raw);
   return c.json({ received: true });
 });
-app.post("/mcp", (c) => mcp(c.req.raw));
-app.get("/mcp", (c) => c.body(null, 405, { Allow: "POST" }));
+app.route("/oauth", oauth);
+app.on(["POST", "GET"], "/mcp/:bot?", (c) => mcp(c.req.raw, c.req.param("bot")));
 
 app.use("*", async (c, next) => {
   if (c.req.method !== "GET" && c.req.header("origin") !== origin()) {

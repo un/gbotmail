@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -46,6 +46,19 @@ before(async () => {
     if (url.endsWith("/emails") && init?.method === "POST") {
       otp = JSON.parse(String(init.body)).text.match(/\d{6}/)[0];
     }
+    if (url.endsWith("/inboxes") && init?.method === "POST") {
+      const name = JSON.parse(String(init.body)).email_address;
+      return Response.json({ id: name === "alfred@gbot.email" ? inboxId : randomUUID() });
+    }
+    if (url.includes("/threads/") && url.includes("/emails/")) {
+      // Resend only resolves a message inside its parent inbox and thread.
+      if (!url.endsWith("/inboxes/" + inboxId + "/threads/" + threadId + "/emails/" + messageId))
+        return Response.json(
+          { name: "not_found", message: "No such message", statusCode: 404 },
+          { status: 404 },
+        );
+      return Response.json({ id: messageId, text: "Private to Alfred" });
+    }
     if (url.endsWith("/emails?limit=25")) {
       return Response.json({
         data: [
@@ -75,11 +88,13 @@ function request(path: string, body?: unknown, headers: Record<string, string> =
     headers: { origin, "content-type": "application/json", "x-real-ip": "203.0.113.25", ...headers },
   });
 }
+let ip = 30;
 async function signIn(email: string) {
-  const send = await request("auth/email-otp/send-verification-otp", { email, type: "sign-in" });
+  const headers = { "x-real-ip": "203.0.113." + ip++ };
+  const send = await request("auth/email-otp/send-verification-otp", { email, type: "sign-in" }, headers);
   assert.equal(send.status, 200, await send.text());
   assert.match(otp, /^\d{6}$/);
-  const result = await request("auth/sign-in/email-otp", { email, otp });
+  const result = await request("auth/sign-in/email-otp", { email, otp }, headers);
   assert.equal(result.status, 200, await result.text());
   return { cookie: result.headers.get("set-cookie")!.split(";")[0] };
 }
@@ -87,9 +102,9 @@ const mcpHeaders = (token: string) => ({
   accept: "application/json, text/event-stream",
   authorization: "Bearer " + token,
 });
-async function tool(token: string, name: string, args: unknown = {}) {
+async function tool(token: string, name: string, args: unknown = {}, path = "mcp") {
   const response = await request(
-    "mcp",
+    path,
     {
       jsonrpc: "2.0",
       method: "tools/call",
@@ -151,7 +166,10 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
   const thread = await request("bots/" + bot.id + "/threads/" + threadId, undefined, owner);
   assert.equal(thread.status, 200);
   assert.deepEqual((await thread.json()).data, [{ id: messageId, text: "Hello" }]);
-  await tool(bot.token, "list_threads", { inboxId: randomUUID() });
+  const beforeInvalid = requests.length;
+  assert.match(await tool(bot.token, "list_threads", { inboxId: randomUUID() }), /invalid/i);
+  assert.equal(requests.length, beforeInvalid);
+  await tool(bot.token, "list_threads");
   assert.ok(requests.at(-1)?.url.includes("/inboxes/" + inboxId + "/threads"));
   const out = { to: "recipient@example.org", subject: "Hello", text: "Hello!", request_id: randomUUID() };
   assert.match(await tool(bot.token, "send_email", out), /"id"/);
@@ -224,4 +242,139 @@ test("routine credentials are bound to a single connection and endpoint format",
   ]) {
     assert.throws(() => seal(id, { ...registration, webhook_url: url }));
   }
+});
+
+test("OAuth approval, PKCE, per-bot isolation, rotation and revocation", async () => {
+  const email = "oauth@example.org";
+  const owner = await signIn(email);
+  const redirect_uri = "https://www.cursor.com/agents/mcp/oauth/callback";
+  assert.equal(
+    (await request("oauth/register", { redirect_uris: ["https://other.example/callback"] })).status,
+    400,
+  );
+  const { client_id } = await (await request("oauth/register", { redirect_uris: [redirect_uri] })).json();
+  const verifier = randomBytes(32).toString("base64url");
+  const params = (id: string) => ({
+    client_id,
+    redirect_uri,
+    state: "state-value",
+    response_type: "code",
+    scope: "mcp",
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    resource: origin + "/api/mcp/" + id,
+  });
+  const idA = randomUUID(),
+    idB = randomUUID();
+  const consent = (id: string, allow = true, replace?: string) =>
+    request("oauth/consent", { email, allow, request: params(id), replace }, owner);
+  const tokenRequest = (data: Record<string, string>) =>
+    app.request(origin + "/api/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({ client_id, ...data }),
+    });
+  async function exchange(id: string, replace?: string) {
+    const approval = await consent(id, true, replace);
+    assert.equal(approval.status, 200);
+    const result = new URL((await approval.json()).redirect);
+    assert.equal(result.searchParams.get("state"), "state-value");
+    assert.equal(result.origin + result.pathname, redirect_uri);
+    return {
+      grant_type: "authorization_code",
+      code: result.searchParams.get("code")!,
+      code_verifier: verifier,
+      redirect_uri,
+      resource: params(id).resource,
+    };
+  }
+
+  const approve = { email, allow: true, request: params(idA) };
+  assert.equal((await request("oauth/consent", approve)).status, 401);
+  assert.equal(
+    (await request("oauth/consent", approve, { ...owner, origin: "https://other.example" })).status,
+    403,
+  );
+  for (const bad of [
+    { redirect_uri: "https://other.example/" },
+    { client_id: "bad" },
+    { resource: "https://other.example" },
+    { code_challenge_method: "plain" },
+  ]) {
+    assert.equal(
+      (await request("oauth/consent", { ...approve, request: { ...approve.request, ...bad } }, owner)).status,
+      400,
+    );
+  }
+  assert.match((await (await consent(idA, false)).json()).redirect, /access_denied/);
+  assert.equal((await tokenRequest({ ...(await exchange(idA)), code_verifier: "x".repeat(43) })).status, 400);
+  assert.equal(
+    (await tokenRequest({ ...(await exchange(idA)), resource: params(idB).resource })).status,
+    400,
+  );
+  const first = await exchange(idA);
+  assert.deepEqual(await (await request("bots", undefined, owner)).json(), []);
+  const a = await (await tokenRequest(first)).json();
+  assert.equal((await tokenRequest(first)).status, 400);
+  const b = await (await tokenRequest(await exchange(idB))).json();
+  const pathA = "mcp/" + idA,
+    pathB = "mcp/" + idB;
+  const canAccess = async (path: string, token: string) =>
+    (await request(path, { jsonrpc: "2.0", id: 1, method: "tools/list" }, mcpHeaders(token))).status;
+  assert.equal(await canAccess(pathB, a.access_token), 401);
+  assert.equal(await canAccess(pathA, b.access_token), 401);
+  assert.equal(await canAccess("mcp", a.access_token), 401);
+  assert.equal(await canAccess(pathA, a.refresh_token), 401);
+  assert.equal(await canAccess(pathA, a.access_token), 200);
+  assert.match(
+    await tool(a.access_token, "register_inbox", { ...registration, bot_uuid: idB }, pathA),
+    /does not match/,
+  );
+  for (const [id, path, token, username] of [
+    [idA, pathA, a.access_token, "one"],
+    [idB, pathB, b.access_token, "two"],
+  ]) {
+    const result = await tool(token, "register_inbox", { ...registration, bot_uuid: id, username }, path);
+    assert.equal(JSON.parse(result).address, username + "@gbot.email");
+  }
+  const {
+    rows: [one],
+  } = await db().query("SELECT * FROM bots WHERE bot_uuid=$1", [idA]);
+  const {
+    rows: [two],
+  } = await db().query("SELECT * FROM bots WHERE bot_uuid=$1", [idB]);
+  assert.notEqual(one.inbox_id, two.inbox_id);
+  assert.equal((await consent(idB, true, one.id)).status, 403);
+  const ids = { thread_id: threadId, email_id: messageId };
+  const beforeBadCall = requests.length;
+  assert.match(
+    await tool(a.access_token, "get_email", { ...ids, inbox_id: two.inbox_id }, pathA),
+    /invalid/i,
+  );
+  assert.equal(requests.length, beforeBadCall);
+  const denied = await tool(a.access_token, "get_email", ids, pathA);
+  assert.match(denied, /not found/);
+  assert.ok(
+    requests
+      .at(-1)
+      ?.url.endsWith("/inboxes/" + one.inbox_id + "/threads/" + threadId + "/emails/" + messageId),
+  );
+  await tool(b.access_token, "get_thread", { thread_id: threadId }, pathB);
+  assert.ok(requests.at(-1)?.url.includes("/inboxes/" + two.inbox_id + "/threads/" + threadId + "/emails"));
+  const renew = { grant_type: "refresh_token", refresh_token: a.refresh_token, resource: first.resource };
+  assert.equal((await tokenRequest({ ...renew, resource: params(idB).resource })).status, 400);
+  const refreshed = await (
+    await tokenRequest({ grant_type: renew.grant_type, refresh_token: renew.refresh_token })
+  ).json();
+  assert.equal(await canAccess(pathA, refreshed.access_token), 200);
+  assert.equal((await tokenRequest(renew)).status, 400);
+  assert.equal(await canAccess(pathA, refreshed.access_token), 401);
+  assert.equal(await canAccess(pathB, b.access_token), 200);
+  const replacement = await (await tokenRequest(await exchange(idA, one.id))).json();
+  assert.equal(
+    JSON.parse(await tool(replacement.access_token, "get_inbox", {}, pathA)).address,
+    "one@gbot.email",
+  );
+  await request("bots/" + one.id + "/key", { action: "revoke" }, owner);
+  assert.equal(await canAccess(pathA, replacement.access_token), 401);
+  assert.equal((await tokenRequest({ ...renew, refresh_token: replacement.refresh_token })).status, 400);
 });

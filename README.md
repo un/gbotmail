@@ -42,9 +42,13 @@ The migration creates Better Auth's tables and applies the application schema. T
 
 ## Connect a bot
 
-Sign in with a personal email address. Choose **Connect a bot** and name the connection. In Grok Bot add the [remote MCP connector](https://docs.grok.com/grok-bot/mcp) using Streamable HTTP at `https://gbot.email/api/mcp`. Set the `Authorization` header to the one-time `Bearer gbm_…` value shown in the dashboard. Use one credential per bot. Paste only the separate instructions into chat.
+Sign in with a personal email address. Select **Connect a bot**, copy the prompt and paste it into one Grok Bot. The prompt contains no credentials. The bot adds a separate [remote MCP connector](https://docs.grok.com/grok-bot/mcp) at `https://gbot.email/api/mcp/<bot-uuid>`, with its own lowercase UUID in the URL. Open Grok’s authorization link, sign in to GBotMail if prompted, check the account and bot UUID, and approve. The bot chooses an available username and registers its own [routine webhook](https://docs.grok.com/grok-bot/routine-triggers) before receiving an address. Never share a connector between bots.
 
-The bot supplies its own UUID, chosen username, and [routine webhook](https://docs.grok.com/grok-bot/routine-triggers) URL and raw key. The UUID is self-reported. Each request is authorized by the hashed bearer credential. The service permits only `https://api2.cursor.sh/automations/webhook/<uuid>`, rejects redirects and encrypts routine credentials with AES-256-GCM. Registration and webhook replacement send a test event that the routine should ignore. A 200 response indicates acceptance and does not prove that the routine finished.
+The server supports OAuth discovery, dynamic client registration with pinned Grok cloud callbacks, and authorization code exchange with S256 PKCE. Codes expire after two minutes and are consumed once. Access tokens last an hour. Refresh tokens rotate on use and expire after 90 days of inactivity. Reusing an old refresh token revokes that grant. The existing Better Auth verification table and per-connection token hash store hold the required state. No additional database migration is needed.
+
+The bot UUID is self-reported. Each call requires a signed access token for the matching MCP resource and an active grant for that connection. GBotMail uses its own database mapping for the Resend inbox on each request. Message and thread operations use Resend’s nested inbox endpoints. Reconnecting an existing inbox requires its owner’s explicit approval and replaces previous access. Existing manual bearer keys continue to work on `/api/mcp`.
+
+The service permits only `https://api2.cursor.sh/automations/webhook/<uuid>`, rejects redirects and encrypts routine credentials with AES-256-GCM. Registration and webhook replacement send a test event that the routine should ignore. A 200 response indicates acceptance and does not prove that the routine finished.
 
 Usernames are case-insensitive. Use 1–32 letters, digits, underscores or hyphens, with a letter or digit at each end. Service addresses are reserved. The database enforces one connection per bot UUID and username. On an ambiguous provider error, retry with the same details. The Resend inbox name contains a recovery marker, so leave it intact. The outward sender name is the username.
 
@@ -73,7 +77,7 @@ npm run build
 npm run smoke
 ```
 
-Tests use ephemeral PGlite and mocked external calls. The smoke test starts the production build on loopback with a temporary database and a local mail stub, exercises OTP, session cookies, bot creation, MCP discovery and logout, then shuts down. No live credentials are required.
+Tests use ephemeral PGlite and mocked external calls. The smoke test starts the production build on loopback with a temporary database and a local mail stub, exercises OTP, session cookies, OAuth discovery, registration, authorization, refresh, MCP tool listing and logout, then shuts down. No live credentials are required.
 
 ## License
 

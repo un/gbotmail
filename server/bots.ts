@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { db, limit, resend } from "./config";
@@ -53,6 +54,12 @@ const unavailable = () => new HTTPException(409, { message: "USERNAME_UNAVAILABL
 
 export async function addBot(owner: string, name: string) {
   const token = newToken();
+  const id = randomUUID();
+  await createConnection(owner, name, id, hash(token));
+  return { id, name, token };
+}
+
+export async function createConnection(owner: string, name: string, id: string, digest: string) {
   const client = await db().connect();
   try {
     await client.query("BEGIN");
@@ -63,15 +70,13 @@ export async function addBot(owner: string, name: string) {
         message: "Bot limit reached. Remove an unused connection or rotate an existing key.",
       });
     }
-    const {
-      rows: [bot],
-    } = await client.query("INSERT INTO bots(owner_id,name,token_hash) VALUES ($1,$2,$3) RETURNING id", [
+    await client.query("INSERT INTO bots(id,owner_id,name,token_hash) VALUES ($1,$2,$3,$4)", [
+      id,
       owner,
       name,
-      hash(token),
+      digest,
     ]);
     await client.query("COMMIT");
-    return { id: bot.id, name, token };
   } catch (err) {
     await client.query("ROLLBACK");
     throw err;
@@ -162,7 +167,8 @@ export async function register(bot: Bot, input: z.infer<typeof registration>) {
     inboxId = created.data.id;
   }
   const saved = await db().query(
-    "UPDATE bots SET inbox_id=$2,provisioning_until=NULL WHERE id=$1 AND username=$3 RETURNING id",
+    `UPDATE bots SET inbox_id=$2,provisioning_until=NULL,
+       name=CASE WHEN name='Grok Bot' THEN $3 ELSE name END WHERE id=$1 AND username=$3 RETURNING id`,
     [bot.id, inboxId, name],
   );
   if (!saved.rowCount) throw new HTTPException(409, { message: "Registration changed. Contact support." });
