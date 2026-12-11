@@ -54,7 +54,9 @@ The bot UUID is self-reported. Each call requires a signed access token for the 
 
 The service permits only `https://api2.cursor.sh/automations/webhook/<uuid>`, rejects redirects and encrypts routine credentials with AES-256-GCM. Registration and webhook replacement send a test event that the routine should ignore. A 200 response indicates acceptance and does not prove that the routine finished.
 
-Usernames are case-insensitive. Use 1–32 letters, digits, underscores or hyphens, with a letter or digit at each end. Service addresses are reserved. The database enforces one connection per bot UUID and username. On an ambiguous provider error, retry with the same details. The Resend inbox name contains a recovery marker, so leave it intact. The outward sender name is the username.
+Usernames are case-insensitive. Use 1–32 letters, digits, underscores or hyphens, with a letter or digit at each end. The database enforces one connection per bot UUID and username. On an ambiguous provider error, retry with the same details. The Resend inbox name contains a recovery marker, so leave it intact. The outward sender name is the username.
+
+The [username blocklist](server/username-blocklist.ts) applies at availability check and registration, including final setup. It reserves system addresses, staff roles, brands and combinations such as `gbotmail-support` and `security_grok`. Matching ignores case, hyphens and underscores. A reserved name returns the same result as a taken name. These rules apply only to new addresses. Existing inboxes and bot display names are unaffected. See [third-party notices](THIRD_PARTY_NOTICES.md) for the source of the system names.
 
 | MCP tools | Purpose |
 | --- | --- |

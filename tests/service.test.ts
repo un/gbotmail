@@ -6,6 +6,8 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { migrate } from "../scripts/migrate";
 import { app } from "../server/api";
 import { db } from "../server/config";
+import { register, type Bot } from "../server/bots";
+import { isReservedUsername } from "../server/username-blocklist";
 import { seal, unseal } from "../server/security";
 
 const pg = new PGlite();
@@ -121,6 +123,42 @@ async function tool(token: string, name: string, args: unknown = {}, path = "mcp
   return result.result.content[0].text as string;
 }
 
+test("reserved addresses cover system names, brands, and impersonation patterns", () => {
+  for (const name of [
+    "admin",
+    "postmaster",
+    "no_reply",
+    "MAILER-DAEMON",
+    "dmarc",
+    "otp",
+    "hello",
+    "passkeys",
+    "support-bot",
+    "UnInbox",
+    "Google",
+    "Stripe",
+    "xai",
+    "GrokBot",
+    "Cursor",
+    "OpenAI",
+    "Anthropic",
+    "gbotmail-support",
+    "Grok_Security",
+    "xai-billing",
+    "support-gbot-mail",
+    "cursorHelpDesk2",
+    "Open_AI__official",
+    "grokbot-admin",
+    "security_resend",
+    "my-discord",
+    "fake-d15c0rd-chat",
+  ])
+    assert.equal(isReservedUsername(name), true, name);
+  for (const name of ["Botty", "alfred", "my-support-bot", "grok-notes", "calendar_helper", "oliver23"]) {
+    assert.equal(isReservedUsername(name), false, name);
+  }
+});
+
 test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle", async () => {
   assert.equal((await request("bots")).status, 401);
   assert.equal((await request("mcp", {})).status, 401);
@@ -135,6 +173,21 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
   assert.ok(tools.length >= 12);
   assert.ok(!tools.some((t: { name: string }) => t.name === "request_inbox_setup"));
   assert.match(await tool(bot.token, "list_threads"), /Register/);
+  assert.equal(JSON.parse(await tool(bot.token, "check_username", { username: "Botty" })).available, true);
+  for (const username of ["  XAI-Billing ", "www", "github", "d1sc0rd-help"]) {
+    assert.equal(JSON.parse(await tool(bot.token, "check_username", { username })).available, false);
+    assert.match(
+      await tool(bot.token, "register_inbox", { ...registration, username }),
+      /USERNAME_UNAVAILABLE/,
+    );
+  }
+  // A setup link issued before the policy changed still has to pass the final check.
+  const connection = (await db().query<Bot>("SELECT * FROM bots WHERE id=$1", [bot.id])).rows[0];
+  await assert.rejects(
+    register(connection, { ...credentials, username: "gbotmail-support" }),
+    /USERNAME_UNAVAILABLE/,
+  );
+  assert.equal(JSON.parse(await tool(bot.token, "get_inbox")).status, "unregistered");
   for (const webhook_url of [
     undefined,
     "https://example.org/hook",
@@ -390,6 +443,10 @@ test("OAuth approval, PKCE, per-bot isolation, rotation and revocation", async (
     /does not match/,
   );
   const setupArgs = { bot_name: registration.bot_name, username: "one", webhook_url: hook };
+  assert.match(
+    await tool(a.access_token, "request_inbox_setup", { ...setupArgs, username: "Grok_Security" }, pathA),
+    /USERNAME_UNAVAILABLE/,
+  );
   for (const extra of [{ bot_uuid: idB }, keyBody]) {
     assert.match(
       await tool(a.access_token, "request_inbox_setup", { ...setupArgs, ...extra }, pathA),

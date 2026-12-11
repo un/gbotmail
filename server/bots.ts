@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { db, limit, resend } from "./config";
+import { isReservedUsername } from "./username-blocklist";
 import { notify } from "./webhook";
 import { hash, hookSchema, newToken, seal } from "./security";
 
@@ -24,32 +25,6 @@ export const username = z
     /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/,
     "Use 1–32 letters, numbers, hyphens or underscores. Start and end with a letter or number.",
   );
-const reserved = new Set([
-  "abuse",
-  "admin",
-  "billing",
-  "contact",
-  "dmarc",
-  "gbot",
-  "gbotmail",
-  "grok",
-  "hello",
-  "hostmaster",
-  "info",
-  "login",
-  "mail",
-  "mailer-daemon",
-  "no-reply",
-  "noreply",
-  "otp",
-  "postmaster",
-  "privacy",
-  "resend",
-  "security",
-  "support",
-  "team",
-  "webmaster",
-]);
 export const address = (name: string) => name + "@gbot.email";
 const unavailable = () => new HTTPException(409, { message: "USERNAME_UNAVAILABLE" });
 
@@ -87,7 +62,7 @@ export async function createConnection(owner: string, name: string, id: string, 
 }
 
 export async function available(name: string) {
-  if (reserved.has(name)) return false;
+  if (isReservedUsername(name)) return false;
   const taken = await db().query("SELECT 1 FROM bots WHERE username=$1", [name]);
   return !taken.rowCount;
 }
@@ -107,7 +82,7 @@ export const registration = z.object({
 
 export async function register(bot: Bot, input: z.infer<typeof registration> & { webhook_key: string }) {
   const { bot_uuid, username: name } = input;
-  if (reserved.has(name)) throw unavailable();
+  if (isReservedUsername(name)) throw unavailable();
   const webhook = seal(bot.id, input);
   if (bot.username && (bot.username !== name || bot.bot_uuid !== bot_uuid.toLowerCase())) {
     throw new HTTPException(409, {
