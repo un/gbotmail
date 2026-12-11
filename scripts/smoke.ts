@@ -129,9 +129,44 @@ async function smoke() {
       { jsonrpc: "2.0", id: 1, method: "tools/list" },
       { accept: "application/json, text/event-stream", authorization: "Bearer " + refreshed.access_token },
     );
-    assert.ok(response.result.tools.some((t: { name: string }) => t.name === "register_inbox"));
+    const registration = response.result.tools.find((t: { name: string }) => t.name === "register_inbox");
+    assert.ok(registration.inputSchema.required.includes("bot_name"));
+    assert.ok(!("webhook_key" in registration.inputSchema.properties));
+    const result = await api(
+      path,
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "register_inbox",
+          arguments: {
+            bot_uuid: path.split("/")[1],
+            bot_name: "Smoke Bot",
+            username: "smoke",
+            webhook_url: "https://api2.cursor.sh/automations/webhook/" + randomUUID(),
+          },
+        },
+      },
+      { accept: "application/json, text/event-stream", authorization: "Bearer " + refreshed.access_token },
+    );
+    const pending = JSON.parse(result.result.content[0].text);
+    assert.equal(pending.status, "awaiting_webhook_key");
+    const link = new URL(pending.setup_url);
+    assert.equal(link.origin, origin);
+    const page = await fetch(link);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Sign in with the account that authorized this bot/);
+    const setupPath = "bots" + link.pathname;
+    const details = await api(setupPath);
+    assert.equal(details.bot_name, "Smoke Bot");
+    assert.equal(details.address, "smoke@gbot.email");
     await api("auth/sign-out", {});
     assert.equal((await api("session")).email, null);
+    assert.equal((await fetch(origin + "/api/" + setupPath)).status, 401);
+    await api("auth/email-otp/send-verification-otp", { type: "sign-in", email });
+    await api("auth/sign-in/email-otp", { email, otp });
+    assert.deepEqual(await api(setupPath), details);
     console.log("Production HTTP smoke test passed.");
   } finally {
     next.kill();

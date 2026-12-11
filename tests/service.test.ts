@@ -21,8 +21,10 @@ const registration = {
   bot_uuid: randomUUID(),
   username: "Alfred",
   webhook_url: hook,
-  webhook_key: "routine-secret",
+  bot_name: "Alfred the Assistant",
 };
+const keyBody = { webhook_key: "routine-secret" };
+const credentials = { ...registration, ...keyBody };
 let otp = "";
 let online = true;
 const requests: { url: string; init?: RequestInit }[] = [];
@@ -142,13 +144,68 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
       /invalid|supported/i,
     );
   }
+  assert.match(await tool(bot.token, "register_inbox", credentials), /invalid/i);
+  assert.match(await tool(bot.token, "register_inbox", { ...registration, bot_name: " " }), /invalid/i);
+  const stale = JSON.parse(await tool(bot.token, "register_inbox", registration));
+  const pending = JSON.parse(await tool(bot.token, "register_inbox", registration));
+  assert.equal(pending.status, "awaiting_webhook_key");
+  assert.match(pending.setup_url, /^https:\/\/gbot\.email\/setup\/[a-f0-9-]{36}$/);
+  assert.equal(JSON.parse(await tool(bot.token, "get_inbox")).setup_url, pending.setup_url);
+  assert.ok(!requests.some((r) => r.url === hook || r.url.endsWith("/inboxes")));
+  const path = "bots" + new URL(pending.setup_url).pathname;
+  assert.equal((await request("bots" + new URL(stale.setup_url).pathname, undefined, owner)).status, 404);
+  assert.equal((await request(path)).status, 401);
+  assert.equal((await request(path, keyBody, mcpHeaders(bot.token))).status, 401);
+  assert.equal((await request(path, undefined, other)).status, 404);
+  assert.equal((await request(path, keyBody, other)).status, 404);
+  assert.equal((await request(path, keyBody, { ...owner, origin: "https://other.example" })).status, 403);
+  assert.equal((await request(path, { ...keyBody, webhook_url: hook }, owner)).status, 400);
+  assert.deepEqual(await (await request(path, undefined, owner)).json(), {
+    bot_name: registration.bot_name,
+    address: "alfred@gbot.email",
+    webhook_url: hook,
+    action: "register",
+  });
+  const [dashboard] = await (await request("bots", undefined, owner)).json();
+  assert.equal(dashboard.name, registration.bot_name);
+  assert.equal(dashboard.setup_id, pending.setup_url.split("/").at(-1));
   online = false;
-  assert.match(await tool(bot.token, "register_inbox", registration), /did not accept/);
+  assert.match(await (await request(path, keyBody, owner)).text(), /did not accept/);
   online = true;
   assert.ok(!requests.some((r) => r.url.endsWith("/inboxes")));
-  assert.match(await tool(bot.token, "register_inbox", registration), /alfred@gbot.email/);
+  assert.deepEqual(await (await request(path, keyBody, owner)).json(), { address: "alfred@gbot.email" });
+  assert.equal((await request(path, keyBody, owner)).status, 404);
+  assert.equal((await request(path, undefined, owner)).status, 404);
+  const status = JSON.parse(await tool(bot.token, "get_inbox"));
+  assert.equal(status.bot_name, registration.bot_name);
+  assert.equal(status.setup_url, undefined);
+  assert.equal(status.address, "alfred@gbot.email");
   assert.match(await tool(bot.token, "register_inbox", registration), /alfred@gbot.email/);
   assert.equal(requests.filter((r) => r.url.endsWith("/inboxes")).length, 1);
+  const replace = async () =>
+    "bots" +
+    new URL(JSON.parse(await tool(bot.token, "set_webhook", { webhook_url: hook })).setup_url).pathname;
+  const change = await replace();
+  online = false;
+  assert.equal((await request(change, { webhook_key: "wrong" }, owner)).status, 400);
+  online = true;
+  assert.equal(
+    unseal(bot.id, (await db().query("SELECT webhook FROM bots WHERE id=$1", [bot.id])).rows[0].webhook)
+      .webhook_key,
+    keyBody.webhook_key,
+  );
+  assert.equal((await request(change, { webhook_key: "new-key" }, owner)).status, 200);
+  assert.equal(
+    unseal(bot.id, (await db().query("SELECT webhook FROM bots WHERE id=$1", [bot.id])).rows[0].webhook)
+      .webhook_key,
+    "new-key",
+  );
+  const expired = await replace();
+  await db().query('UPDATE verification SET "expiresAt"=now() WHERE identifier=$1', [
+    expired.split("/").at(-1),
+  ]);
+  assert.equal((await request(expired, keyBody, owner)).status, 404);
+  const oldGrant = await replace();
   const competitor = await (await request("bots", { name: "Bob" }, other)).json();
   assert.match(
     await tool(competitor.token, "register_inbox", { ...registration, bot_uuid: randomUUID() }),
@@ -160,7 +217,7 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
   );
   const saved = (await db().query("SELECT * FROM bots WHERE id=$1", [bot.id])).rows[0];
   assert.ok(!JSON.stringify(saved).includes(bot.token));
-  assert.ok(!JSON.stringify(saved).includes(registration.webhook_key));
+  assert.ok(!JSON.stringify(saved).includes(keyBody.webhook_key));
   assert.equal((await request("bots/" + bot.id + "/threads", undefined, other)).status, 404);
   assert.equal((await request("bots/" + bot.id + "/threads", undefined, owner)).status, 200);
   const thread = await request("bots/" + bot.id + "/threads/" + threadId, undefined, owner);
@@ -179,6 +236,7 @@ test("OTP, isolated inboxes, mandatory routine, outbound mail and key lifecycle"
   const rotated = await (await request(keyPath, { action: "rotate" }, owner)).json();
   assert.equal((await request("mcp", {}, mcpHeaders(bot.token))).status, 401);
   assert.match(await tool(rotated.token, "get_inbox"), /alfred/);
+  assert.equal((await request(oldGrant, keyBody, owner)).status, 404);
   await request(keyPath, { action: "revoke" }, owner);
   assert.equal((await request("mcp", {}, mcpHeaders(rotated.token))).status, 401);
   await request(keyPath, { action: "rotate" }, owner);
@@ -193,7 +251,7 @@ test("signed webhook retries failed runs, filters payload and deduplicates repla
     bot.id,
     botId,
     inboxId,
-    seal(bot.id, registration),
+    seal(bot.id, credentials),
   ]);
   const event = {
     type: "inbox.email.received",
@@ -220,7 +278,7 @@ test("signed webhook retries failed runs, filters payload and deduplicates repla
   const runs = requests.filter((r) => r.url === hook && JSON.parse(String(r.init?.body)).event !== "test");
   assert.equal(runs.length, 2);
   assert.equal(runs[0].init?.redirect, "error");
-  assert.equal(new Headers(runs[0].init?.headers).get("Authorization"), "Bearer " + registration.webhook_key);
+  assert.equal(new Headers(runs[0].init?.headers).get("Authorization"), "Bearer " + keyBody.webhook_key);
   assert.deepEqual(JSON.parse(String(runs[0].init?.body)), {
     event: event.type,
     bot_uuid: botId,
@@ -231,16 +289,16 @@ test("signed webhook retries failed runs, filters payload and deduplicates repla
 
 test("routine credentials are bound to a single connection and endpoint format", () => {
   const id = randomUUID();
-  const ciphertext = seal(id, registration);
+  const ciphertext = seal(id, credentials);
   assert.throws(() => unseal(randomUUID(), ciphertext));
-  assert.equal(unseal(id, ciphertext).webhook_key, registration.webhook_key);
+  assert.equal(unseal(id, ciphertext).webhook_key, keyBody.webhook_key);
   for (const url of [
     hook.replace("https:", "http:"),
     hook + "/extra",
     hook.replace("webhook", "admin"),
     hook + "#fragment",
   ]) {
-    assert.throws(() => seal(id, { ...registration, webhook_url: url }));
+    assert.throws(() => seal(id, { ...credentials, webhook_url: url }));
   }
 });
 
@@ -334,7 +392,11 @@ test("OAuth approval, PKCE, per-bot isolation, rotation and revocation", async (
     [idB, pathB, b.access_token, "two"],
   ]) {
     const result = await tool(token, "register_inbox", { ...registration, bot_uuid: id, username }, path);
-    assert.equal(JSON.parse(result).address, username + "@gbot.email");
+    const pending = JSON.parse(result);
+    assert.equal(pending.requested_address, username + "@gbot.email");
+    const pathToSetup = "bots" + new URL(pending.setup_url).pathname;
+    const response = await request(pathToSetup, keyBody, owner);
+    assert.equal((await response.json()).address, username + "@gbot.email");
   }
   const {
     rows: [one],

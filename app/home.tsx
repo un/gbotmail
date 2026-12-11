@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowLeft, LockKeyhole, Mail, LoaderCircle } from "lucide-react";
 import { api, failure } from "./client";
 import Dashboard from "./dashboard";
+import Setup from "./setup";
 import Consent, { type ConnectionRequest } from "./consent";
 
 function Brand() {
@@ -15,7 +16,13 @@ function Brand() {
   );
 }
 
-export default function Home({ authorization }: { authorization?: ConnectionRequest }) {
+export default function Home({
+  authorization,
+  setupId,
+}: {
+  authorization?: ConnectionRequest;
+  setupId?: string;
+}) {
   const [user, setUser] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
@@ -64,6 +71,14 @@ export default function Home({ authorization }: { authorization?: ConnectionRequ
     }
   }
 
+  if (user && setupId)
+    return (
+      <main className="consent stack">
+        <Brand />
+        <Setup key={setupId} id={setupId} email={user} />
+      </main>
+    );
+
   if (user && authorization)
     return (
       <main className="consent stack">
@@ -84,6 +99,8 @@ export default function Home({ authorization }: { authorization?: ConnectionRequ
               <>
                 Enter the six-digit code sent to <strong>{email}</strong>.
               </>
+            ) : setupId ? (
+              "Sign in with the account that authorized this bot to finish setup."
             ) : authorization ? (
               "Sign in to authorize your Grok bot."
             ) : (

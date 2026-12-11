@@ -22,6 +22,7 @@ export type Bot = {
   name: string;
   username: string | null;
   bot_uuid: string | null;
+  setup_id: string | null;
   connected: boolean;
   revoked: boolean;
   failed: boolean;

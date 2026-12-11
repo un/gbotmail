@@ -3,10 +3,11 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { auth } from "./auth";
-import { addBot } from "./bots";
+import { addBot, address } from "./bots";
 import { db, mail, origin, resend } from "./config";
 import { folder, mcp } from "./mcp";
-import { hash, newToken } from "./security";
+import { hash, newToken, hookSchema } from "./security";
+import { completeSetup, lookupSetup, setupJoin } from "./setup";
 import { oauth } from "./oauth";
 import { receive } from "./webhook";
 
@@ -66,13 +67,30 @@ app.use("/bots/*", async (c, next) => {
 app.get("/bots", async (c) => {
   const { rows } = await db().query(
     `
-    SELECT id,name,username,bot_uuid, inbox_id IS NOT NULL AS connected, token_hash IS NULL AS revoked,
-      EXISTS(SELECT 1 FROM deliveries d WHERE d.inbox_id=bots.inbox_id AND delivered_at IS NULL AND lease_until<now()) AS failed
-    FROM bots WHERE owner_id=$1 ORDER BY created_at DESC`,
+    SELECT b.id,b.name,b.username,b.bot_uuid,v.identifier AS setup_id, b.inbox_id IS NOT NULL AS connected, token_hash IS NULL AS revoked,
+      EXISTS(SELECT 1 FROM deliveries d WHERE d.inbox_id=b.inbox_id AND delivered_at IS NULL AND lease_until<now()) AS failed
+    FROM bots b LEFT JOIN verification v ON ${setupJoin} WHERE b.owner_id=$1 ORDER BY b.created_at DESC`,
     [c.get("owner")],
   );
   return c.json(rows);
 });
+app.get("/bots/setup/:id", async (c) => {
+  const { input } = await lookupSetup(c.get("owner"), z.uuid().parse(c.req.param("id")));
+  return c.json({
+    bot_name: input.bot_name,
+    address: address(input.username),
+    webhook_url: input.webhook_url,
+    action: input.action,
+  });
+});
+
+app.post("/bots/setup/:id", async (c) => {
+  const { webhook_key } = z
+    .strictObject({ webhook_key: hookSchema.shape.webhook_key })
+    .parse(await c.req.json());
+  return c.json(await completeSetup(c.get("owner"), z.uuid().parse(c.req.param("id")), webhook_key));
+});
+
 app.post("/bots", async (c) => {
   const { name } = z.object({ name: z.string().trim().min(1).max(60) }).parse(await c.req.json());
   return c.json(await addBot(c.get("owner"), name), 201);

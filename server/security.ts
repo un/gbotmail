@@ -27,7 +27,7 @@ function encryptionKey() {
   );
 }
 
-function validateHost(hook: Hook) {
+export function validateHost(hook: Pick<Hook, "webhook_url">) {
   const prefix = "https://api2.cursor.sh/automations/webhook/";
   if (
     !hook.webhook_url.startsWith(prefix) ||
@@ -40,6 +40,10 @@ function validateHost(hook: Hook) {
 export function seal(id: string, hook: Hook) {
   const data = hookSchema.parse(hook);
   validateHost(data);
+  return encryptPayload(id, data);
+}
+
+export function encryptPayload(id: string, data: unknown) {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
   cipher.setAAD(Buffer.from(id));
@@ -47,13 +51,17 @@ export function seal(id: string, hook: Hook) {
   return Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64");
 }
 
-export function unseal(id: string, ciphertext: string) {
+export function decryptPayload(id: string, ciphertext: string): unknown {
   const bytes = Buffer.from(ciphertext, "base64");
   const cipher = createDecipheriv("aes-256-gcm", encryptionKey(), bytes.subarray(0, 12));
   cipher.setAAD(Buffer.from(id));
   cipher.setAuthTag(bytes.subarray(12, 28));
   const data = Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]);
-  const hook = hookSchema.parse(JSON.parse(data.toString()));
+  return JSON.parse(data.toString());
+}
+
+export function unseal(id: string, ciphertext: string) {
+  const hook = hookSchema.parse(decryptPayload(id, ciphertext));
   validateHost(hook);
   return hook;
 }

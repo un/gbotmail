@@ -8,6 +8,7 @@ import { hash, hookSchema, newToken, seal } from "./security";
 export type Bot = {
   id: string;
   owner_id: string;
+  token_hash: string;
   name: string;
   bot_uuid: string | null;
   username: string | null;
@@ -91,9 +92,20 @@ export async function available(name: string) {
   return !taken.rowCount;
 }
 
-export const registration = hookSchema.extend({ bot_uuid: z.uuid(), username });
+export const registration = z.object({
+  bot_uuid: z.uuid().toLowerCase(),
+  bot_name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^[^\u0000-\u001f\u007f]+$/)
+    .describe("Your user-defined Grok Bot display name, not your email username."),
+  username,
+  webhook_url: hookSchema.shape.webhook_url,
+});
 
-export async function register(bot: Bot, input: z.infer<typeof registration>) {
+export async function register(bot: Bot, input: z.infer<typeof registration> & { webhook_key: string }) {
   const { bot_uuid, username: name } = input;
   if (reserved.has(name)) throw unavailable();
   const webhook = seal(bot.id, input);
@@ -110,9 +122,9 @@ export async function register(bot: Bot, input: z.infer<typeof registration>) {
     const saved = await db().query(
       `
       UPDATE bots SET username=$2, bot_uuid=$3, webhook=COALESCE(webhook,$4), provisioning_until=now()+interval '45 seconds'
-      WHERE id=$1 AND token_hash IS NOT NULL AND inbox_id IS NULL AND
+      WHERE id=$1 AND token_hash=$5 AND inbox_id IS NULL AND
         (username IS NULL OR (username=$2 AND bot_uuid=$3 AND provisioning_until<=now()))`,
-      [bot.id, name, bot_uuid, webhook],
+      [bot.id, name, bot_uuid, webhook, bot.token_hash],
     );
     if (!saved.rowCount)
       throw new HTTPException(409, { message: "Registration in progress. Retry shortly." });
@@ -168,8 +180,8 @@ export async function register(bot: Bot, input: z.infer<typeof registration>) {
   }
   const saved = await db().query(
     `UPDATE bots SET inbox_id=$2,provisioning_until=NULL,
-       name=CASE WHEN name='Grok Bot' THEN $3 ELSE name END WHERE id=$1 AND username=$3 RETURNING id`,
-    [bot.id, inboxId, name],
+       name=$4 WHERE id=$1 AND username=$3 RETURNING id`,
+    [bot.id, inboxId, name, input.bot_name],
   );
   if (!saved.rowCount) throw new HTTPException(409, { message: "Registration changed. Contact support." });
   return { address: emailAddress };

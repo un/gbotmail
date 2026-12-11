@@ -2,10 +2,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { address, available, countSend, register, registration, username } from "./bots";
-import { db, mail, resend } from "./config";
+import { address, available, countSend, registration, username } from "./bots";
+import { mail, resend } from "./config";
 import { authenticatedBot, resource } from "./oauth";
-import { hookSchema, seal } from "./security";
+import { hookSchema } from "./security";
+import { beginSetup, inboxStatus } from "./setup";
 import { notify } from "./webhook";
 
 export const folder = z.enum(["inbox", "sent", "archive", "spam", "trash"]);
@@ -72,33 +73,33 @@ export async function mcp(request: Request, requestedId?: string) {
   );
   tool(
     "register_inbox",
-    "Send a test event and claim one address using your Grok Bot UUID and your routine's URL and raw bearer key. If USERNAME_UNAVAILABLE, ask the owner for a different username.",
+    "Request an address using your user-defined bot_name and your routine URL. Show the returned setup_url to the owner for key entry. Never request, save or send a key yourself.",
     registration.shape,
     async (args) => {
-      if (botUuid && args.bot_uuid.toLowerCase() !== botUuid)
+      if (botUuid && args.bot_uuid !== botUuid)
         throw new HTTPException(403, { message: "Bot UUID does not match the authorized connection." });
-      return register(bot, args);
+      return beginSetup(bot, { ...args, action: "register" });
     },
   );
-  tool("get_inbox", "Get your registration status and address.", {}, async () => ({
-    bot_uuid: bot.bot_uuid ?? botUuid ?? null,
-    address: bot.inbox_id ? address(bot.username!) : null,
-    status: bot.inbox_id ? "registered" : bot.username ? "provisioning" : "unregistered",
-  }));
+  tool(
+    "get_inbox",
+    "Get your name, registration status, address and pending owner setup link.",
+    {},
+    async () => inboxStatus(bot, botUuid),
+  );
   tool(
     "set_webhook",
-    "Test and replace the URL and raw bearer key for your inbound Grok routine.",
-    hookSchema.shape,
-    async (args) => {
+    "Request a routine change. Show setup_url to the owner for key entry. The existing routine stays active until the new one passes its test.",
+    { webhook_url: hookSchema.shape.webhook_url },
+    async ({ webhook_url }) => {
       scope();
-      const webhook = seal(bot.id, args);
-      if (!(await notify({ ...bot, webhook }, { event: "test" }))) {
-        throw new HTTPException(400, {
-          message: "Grok did not accept the test. Existing webhook unchanged.",
-        });
-      }
-      await db().query("UPDATE bots SET webhook=$1 WHERE id=$2", [webhook, bot.id]);
-      return { updated: true };
+      return beginSetup(bot, {
+        action: "replace",
+        bot_name: bot.name,
+        bot_uuid: bot.bot_uuid!,
+        username: bot.username!,
+        webhook_url,
+      });
     },
   );
   tool("test_webhook", "Start a test run of the registered routine.", {}, async () => {
